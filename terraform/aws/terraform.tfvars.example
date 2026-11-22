@@ -1,0 +1,8 @@
+cluster_version             = "1.36"
+nat_mode                    = "instance"
+node_instance_types         = ["m7i-flex.large"]
+node_capacity_type          = "ON_DEMAND"
+node_desired_size           = 2
+cluster_public_access_cidrs = ["0.0.0.0/0"]
+enable_waf                  = true
+enable_rds                  = false
