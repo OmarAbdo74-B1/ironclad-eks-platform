@@ -19,7 +19,7 @@ replicas:
 images:
 - name: omarabdo4/butcher-cars-backend
   newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-backend
-  newTag: v1.2.5
+  newTag: v1.2.6
 - name: omarabdo4/butcher-cars-frontend
   newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-frontend
   newTag: v1.2.0
