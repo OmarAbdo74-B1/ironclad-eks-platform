@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dev
+
+resources:
+- ../../../app/base
+
+labels:
+- pairs:
+    env: dev
+
+replicas:
+- count: 1
+  name: backend
+- count: 1
+  name: frontend
+
+images:
+- name: omarabdo4/butcher-cars-backend
+  newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-backend
+  newTag: v1.2.0
+- name: omarabdo4/butcher-cars-frontend
+  newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-frontend
+  newTag: v1.2.0
+
+patches:
+- patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/env/2/value
+      value: dev
+  target:
+    kind: Deployment
+    name: backend
