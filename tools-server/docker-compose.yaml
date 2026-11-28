@@ -4,6 +4,7 @@ services:
       context: ./jenkins
       args:
         TRIVY_VERSION: ${TRIVY_VERSION}
+        AWSCLI_VERSION: ${AWSCLI_VERSION}
     container_name: jenkins-pip
     restart: unless-stopped
     ports:
