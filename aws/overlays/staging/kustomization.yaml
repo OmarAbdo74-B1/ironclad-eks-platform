@@ -1,0 +1,66 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: staging
+
+resources:
+- ../../../app/base
+
+labels:
+- pairs:
+    env: staging
+
+replicas:
+- count: 2
+  name: backend
+- count: 2
+  name: frontend
+
+images:
+- name: omarabdo4/butcher-cars-backend
+  newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-backend
+  newTag: v1.2.8
+- name: omarabdo4/butcher-cars-frontend
+  newName: 972243443809.dkr.ecr.us-east-1.amazonaws.com/ironclad-frontend
+  newTag: v1.2.11
+
+patches:
+- patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/env/2/value
+      value: staging
+  target:
+    kind: Deployment
+    name: backend
+- target:
+    kind: Ingress
+    name: web-app-ingress
+  patch: |-
+    - op: replace
+      path: /spec/ingressClassName
+      value: alb
+    - op: remove
+      path: /spec/rules/0/host
+- patch: |-
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: web-app-ingress
+      annotations:
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/target-type: ip
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: backend-svc
+      annotations:
+        alb.ingress.kubernetes.io/healthcheck-path: /health
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: frontend-svc
+      annotations:
+        alb.ingress.kubernetes.io/healthcheck-path: /healthz

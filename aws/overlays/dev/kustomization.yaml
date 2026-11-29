@@ -32,3 +32,35 @@ patches:
   target:
     kind: Deployment
     name: backend
+- target:
+    kind: Ingress
+    name: web-app-ingress
+  patch: |-
+    - op: replace
+      path: /spec/ingressClassName
+      value: alb
+    - op: remove
+      path: /spec/rules/0/host
+- patch: |-
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: web-app-ingress
+      annotations:
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/target-type: ip
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: backend-svc
+      annotations:
+        alb.ingress.kubernetes.io/healthcheck-path: /health
+- patch: |-
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: frontend-svc
+      annotations:
+        alb.ingress.kubernetes.io/healthcheck-path: /healthz
