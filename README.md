@@ -17,7 +17,7 @@ This repository is the **GitOps source of truth**. Everything running on the clu
 | Phase | State |
 | --- | --- |
 | Phase 1: On-prem (kubeadm) | Done, frozen at tag `onprem-v1` |
-| Phase 2: Migration to AWS EKS | In progress |
+| Phase 2: Migration to AWS EKS | In progress. EKS, ALB, ECR and GitOps are running and verified. HTTPS, WAF attachment and Velero are still open |
 
 ---
 
@@ -267,13 +267,143 @@ Every command output used above is saved under [`docs/onprem/evidence`](docs/onp
 
 # Phase 2: Migration to AWS EKS
 
-Planned changes:
+The same images and the same promotion flow, now on EKS. `app/base` is shared with Phase 1. What changes for AWS lives in `aws/` (ArgoCD apps and projects, overlays, guardrails). Infrastructure is built by Terraform and exists only during a working session: apply, test, destroy. All screenshots below were taken in one session, [`docs/aws/screenshots`](docs/aws/screenshots).
 
-| On-prem | AWS |
+## Environment
+
+| Component | Version / detail |
 | --- | --- |
-| kubeadm on VMs | EKS |
-| Flannel | VPC CNI with NetworkPolicy enforcement |
-| Traefik | ALB + WAF + ACM |
-| Docker Hub | ECR with immutable tags and scan on push |
-| SeaweedFS + access keys | S3 + IRSA |
-| No database | RDS |
+| Kubernetes | EKS 1.36, 2 managed nodes (Amazon Linux 2023, containerd) |
+| Network | VPC across 2 AZs with public, private and isolated subnets, S3 gateway endpoint |
+| CNI | VPC CNI with NetworkPolicy enforcement |
+| Ingress | AWS Load Balancer Controller 3.6.2, internet-facing ALB, target type `ip` |
+| GitOps | ArgoCD v3.6.3 (chart 10.20.0), App of Apps, installed by Helm |
+| Registry | ECR, immutable tags |
+| WAF | Regional Web ACL with 5 rules |
+| IaC | Terraform: `bootstrap/` is permanent, `aws/` is destroyed after every session ([`terraform/README.md`](terraform/README.md)) |
+
+## What moved
+
+| Area | On-prem | AWS | State |
+| --- | --- | --- | --- |
+| Cluster | kubeadm, 3 VMs | EKS | Done |
+| CNI | Flannel, policies not enforced | VPC CNI | Done |
+| Ingress | Traefik | ALB through the AWS Load Balancer Controller | Done, HTTP only |
+| Images | Docker Hub | ECR, immutable tags | Done |
+| Environments | 3 overlays | 3 overlays in `aws/overlays`, same tags | Done |
+| WAF | None | Web ACL with 5 rules, created by Terraform | Not attached to the ALB yet |
+| TLS | None | ACM | Not done |
+| Backups | Velero + SeaweedFS | Velero + S3 + IRSA | Bucket and IRSA role exist, Velero not installed on EKS yet |
+| Database | None | RDS | Module written, off by default, not deployed |
+
+## 1. Infrastructure
+
+Two Terraform stacks. `bootstrap` holds what must survive a destroy (state bucket, ECR repositories). `aws` holds everything that costs money while it runs.
+
+![VPC resource map](docs/aws/screenshots/02-networking/vpc-resource-map.jpg)
+
+![EKS cluster overview](docs/aws/screenshots/01-eks-cluster/eks-cluster-overview.jpg)
+
+![Workloads](docs/aws/screenshots/01-eks-cluster/eks-workloads-pods-running.jpg)
+
+The same cluster seen from the CLI: 2 nodes, the `dev`, `staging` and `prod` namespaces next to `argocd`, and every pod `Running`.
+
+![Nodes and namespaces](docs/aws/screenshots/01-eks-cluster/kubectl-nodes-namespaces.jpg)
+
+![Pods in all namespaces](docs/aws/screenshots/01-eks-cluster/kubectl-pods-all-namespaces.jpg)
+
+ArgoCD and the AWS Load Balancer Controller are the only two Helm releases. Everything else comes from Git:
+
+![Helm releases](docs/aws/screenshots/01-eks-cluster/helm-releases-controllers.jpg)
+
+## 2. GitOps on EKS
+
+One root application deploys the projects and applications from `aws/argocd`. Dev and staging sync automatically. Prod stays manual and is only allowed inside the sync window (Sunday to Thursday, 10:00 to 16:00 Cairo), so `cars-prod` shows `OutOfSync` until someone syncs it.
+
+![Applications](docs/aws/screenshots/03-gitops-argocd/applications-overview.jpg)
+
+![Root app of apps](docs/aws/screenshots/03-gitops-argocd/root-app-of-apps.jpg)
+
+| cars-dev | cars-staging |
+| --- | --- |
+| ![cars-dev](docs/aws/screenshots/03-gitops-argocd/cars-dev-app-tree.jpg) | ![cars-staging](docs/aws/screenshots/03-gitops-argocd/cars-staging-app-tree.jpg) |
+
+![Guardrails app](docs/aws/screenshots/03-gitops-argocd/guardrails-app-tree.jpg)
+
+![Applications from the CLI](docs/aws/screenshots/03-gitops-argocd/kubectl-applications-services.jpg)
+
+## 3. Images in ECR
+
+Both repositories use immutable tags. The pipeline pushes to ECR and commits the new tag to the dev overlay in `aws/overlays`; ArgoCD does the rest.
+
+Same 8 stages as on-prem, with `Push Image to ECR` replacing the Docker Hub push. Frontend build #10 (`v1.2.10`) passed every gate, pushed to ECR, then committed the new tag to the dev overlay:
+
+![Pipeline push to ECR](docs/aws/screenshots/06-ecr/jenkins-pipeline-push-ecr.png)
+
+![Stage view](docs/aws/screenshots/06-ecr/jenkins-stage-view-push-ecr.png)
+
+![ECR repositories](docs/aws/screenshots/06-ecr/ecr-repositories-immutable.jpg)
+
+![Repositories from the CLI](docs/aws/screenshots/06-ecr/ecr-repositories-immutable-cli.jpg)
+
+| Frontend | Backend |
+| --- | --- |
+| ![Frontend images](docs/aws/screenshots/06-ecr/ecr-frontend-images.jpg) | ![Backend images](docs/aws/screenshots/06-ecr/ecr-backend-images.jpg) |
+
+## 4. Ingress with an ALB
+
+The Ingress class is `alb`. The controller created one ALB each for dev and staging from the `web-app-ingress` resource, with target type `ip` so the ALB talks to pod IPs directly.
+
+![Ingress](docs/aws/screenshots/04-ingress-alb/ingress-alb-describe.jpg)
+
+Four target groups, one per service and environment, and every target `healthy`:
+
+![Target groups](docs/aws/screenshots/04-ingress-alb/alb-target-groups.jpg)
+
+![Targets healthy](docs/aws/screenshots/04-ingress-alb/alb-targets-healthy.jpg)
+
+## 5. Guardrails on EKS
+
+Same owner as on-prem (the `guardrails` app), now with a policy for the ALB. On Flannel the NetworkPolicies were applied but not enforced; with the VPC CNI they are enforced, which is how the first problem in the table below showed up.
+
+| NetworkPolicy `allow-from-alb` | Quota and LimitRange in dev |
+| --- | --- |
+| ![NetworkPolicy](docs/aws/screenshots/05-guardrails/networkpolicy-allow-from-alb.jpg) | ![Quota](docs/aws/screenshots/05-guardrails/quota-limitrange-dev.jpg) |
+
+## 6. State, backups and WAF
+
+The Terraform state bucket and the Velero bucket exist. Velero itself is not installed on EKS yet.
+
+![S3 buckets](docs/aws/screenshots/07-state/s3-state-and-velero-buckets.jpg)
+
+The Web ACL has the AWS managed rule sets and a rate limit. It is created by Terraform but not yet attached to the ALB.
+
+![WAF rules](docs/aws/screenshots/08-waf/waf-web-acl-rules.jpg)
+
+---
+
+## Phase 2 decisions
+
+| Decision | Why | Alternative rejected |
+| --- | --- | --- |
+| Two Terraform stacks, `bootstrap` and `aws` | State and ECR survive a destroy, the cluster costs nothing between sessions | One stack |
+| NAT instance on `t3.micro` | Cost on the AWS Free plan. `nat_mode = "gateway"` switches back | NAT gateway |
+| Node types limited to Free plan eligible ones | The account is on the AWS Free plan | Any instance type |
+| Control plane logging, WAF logging and RDS off by default | Cost on the Free plan, each is one variable away | Everything on |
+| ALB controller IAM policy pinned to v3.6.2 | Same pin rule as Phase 1 | Unpinned policy |
+
+## Problems solved on AWS
+
+| Problem | Symptom | Root cause | Fix |
+| --- | --- | --- | --- |
+| ALB could not reach the pods | Targets not healthy | The on-prem NetworkPolicy only allowed the Traefik namespace, and the VPC CNI enforces it | New `allow-from-alb` policy for the ALB subnets ([`aws/platform/guardrails`](aws/platform/guardrails)) |
+| ECR refused to scan images | Pushed tags were image indexes | Docker's provenance attestation wraps the image in an index | Stopped producing the attestation: older tags are image indexes, newer ones are plain images |
+| Trivy kept blocking the frontend | CVEs that `apk upgrade` did not fix | Pinned nginx module versions stopped `apk` from patching them | Fixed the Dockerfile instead of lowering the Trivy gate |
+
+## Known limitations
+
+- HTTP only. There is no ACM certificate and no HTTPS listener yet.
+- The Web ACL is not attached to the ALB.
+- Velero is not installed on EKS. The bucket and the IRSA role exist.
+- The screenshots show prod not yet synced (`cars-prod` is `OutOfSync`, no pods in `prod`).
+- The cluster is destroyed after each session, so the ALB addresses in the screenshots no longer resolve.
